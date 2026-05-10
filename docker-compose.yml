@@ -1,5 +1,7 @@
-version: '3.9'
-
+# Si Prisma falla con P3009 ("failed migrations"), la tabla _prisma_migrations quedó en mal estado.
+# En local, lo más simple: borrar el volumen y levantar de nuevo:
+#   docker compose down -v
+#   docker compose up --build
 services:
   postgres:
     image: postgres:16
@@ -10,7 +12,7 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: fintech_db
     ports:
-      - '5432:5432'
+      - '5433:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -28,17 +30,50 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
+      # Sobrescribe lo que venga del .env: dentro de Docker la DB es el servicio `postgres`.
       DATABASE_URL: 'postgresql://user:password@postgres:5432/fintech_db'
-      NODE_ENV: production
+      # `production` imita ECS (sin leer .env desde disco en Node; igual las vars llegan por env_file).
+      # Para logs más verbosos en local, cambiá a `development` o borrá esta línea y dejá NODE_ENV solo en .env.
+      AWS_REGION: us-east-1
     ports:
       - '3000:3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('http').get('http://127.0.0.1:3000/api/v1/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); }).on('error', () => process.exit(1));",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
     command: >
       sh -c "
-        npx prisma migrate dev --name init &&
+        npx prisma migrate deploy &&
         npx prisma db seed &&
         node dist/index.js
       "
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fintech-worker
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: 'postgresql://user:password@postgres:5432/fintech_db'
+      AWS_REGION: us-east-1
+    command: ['node', 'dist/worker/index.js']
 
 volumes:
   postgres_data:

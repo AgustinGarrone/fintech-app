@@ -1,0 +1,7 @@
+AWS_REGION=us-east-1
+# SQS_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/123456789012/tu-cola.fifo
+
+# Credenciales solo para desarrollo / Docker local. En ECS usá task IAM role y NO pongas esto.
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_SESSION_TOKEN=

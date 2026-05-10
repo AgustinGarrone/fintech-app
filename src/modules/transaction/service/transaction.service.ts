@@ -11,6 +11,8 @@ import prisma from '../../../config/database';
 import TransactionMapper from '../mapper/transaction.mapper';
 import { TransactionHistoryResponse } from '../dto/transaction.dto';
 import { LogManager } from '../../../utils/logManager';
+import { sendTransactionMessage } from '../../producer/producer.service';
+import { executeTransferInTransaction } from './settleTransfer';
 
 export class TransactionService extends BaseService<
   Transaction,
@@ -44,7 +46,7 @@ export class TransactionService extends BaseService<
       );
     }
 
-    return prisma.$transaction(async (tx) => {
+    const transaction = await prisma.$transaction(async (tx) => {
       const [fromUser, toUser] = await Promise.all([
         UserService.findByIdOrFail(fromUserId, tx, 'User'),
         UserService.findByIdOrFail(toUserId, tx, 'User'),
@@ -86,9 +88,31 @@ export class TransactionService extends BaseService<
           tx,
         );
       }
-
+      try {
+        await sendTransactionMessage({
+          transactionId: transaction.id,
+          userId: fromUserId,
+          amount,
+          eventId: transaction.id,
+          type: 'process_transfer',
+        });
+      } catch (error) {
+        this.logManager.logError({
+          level: 'error',
+          message: 'No se pudo enviar el mensaje de transacción a SQS',
+          error: error instanceof Error ? error : new Error(String(error)),
+          userId: fromUserId,
+          transactionId: transaction.id,
+          metadata: {
+            toUserId,
+            amount,
+          },
+        });
+      }
       return transaction;
     });
+
+    return transaction;
   }
 
   async getTransactionsByUserId(
@@ -198,106 +222,13 @@ export class TransactionService extends BaseService<
     transactionId: string,
     tx: any,
   ): Promise<void> {
-    const fromBalance = Number(fromUser.balance);
-    const toBalance = Number(toUser.balance);
-
-    try {
-      const fromUserUpdated = await tx.user.updateMany({
-        where: {
-          id: fromUser.id,
-          version: fromUser.version,
-        },
-        data: {
-          balance: new Prisma.Decimal(fromBalance - amount),
-          version: { increment: 1 },
-        },
-      });
-
-      if (fromUserUpdated.count === 0) {
-        const error = ProblemError.conflict(
-          'El saldo del usuario emisor fue modificado. Por favor, reintenta la transacción.',
-          {
-            userId: fromUser.id,
-            expectedVersion: fromUser.version,
-          },
-        );
-
-        this.logManager.logError({
-          level: 'warn',
-          message:
-            'Error al procesar transferencia: conflicto de versión en usuario emisor',
-          error: error,
-          userId: fromUser.id,
-          transactionId: transactionId,
-          metadata: {
-            fromUserId: fromUser.id,
-            toUserId: toUser.id,
-            amount,
-            expectedVersion: fromUser.version,
-          },
-        });
-
-        throw error;
-      }
-
-      const toUserUpdated = await tx.user.updateMany({
-        where: {
-          id: toUser.id,
-          version: toUser.version,
-        },
-        data: {
-          balance: new Prisma.Decimal(toBalance + amount),
-          version: { increment: 1 },
-        },
-      });
-
-      if (toUserUpdated.count === 0) {
-        const error = ProblemError.conflict(
-          'El saldo del usuario receptor fue modificado. Por favor, reintenta la transacción.',
-          {
-            userId: toUser.id,
-            expectedVersion: toUser.version,
-          },
-        );
-
-        this.logManager.logError({
-          level: 'warn',
-          message:
-            'Error al procesar transferencia: conflicto de versión en usuario receptor',
-          error: error,
-          userId: fromUser.id,
-          transactionId: transactionId,
-          metadata: {
-            fromUserId: fromUser.id,
-            toUserId: toUser.id,
-            amount,
-            expectedVersion: toUser.version,
-          },
-        });
-
-        throw error;
-      }
-
-      this.logManager.logTransaction({
-        event: 'transfer',
-        transactionId: transactionId,
-        userId: fromUser.id,
-        amount,
-        currency: 'ARS',
-        previousBalance: fromBalance,
-        newBalance: fromBalance - amount,
-        status: TransactionStatusEnum.APPROVED,
-        metadata: {
-          success: true,
-          toUserId: toUser.id,
-        },
-      });
-    } catch (error) {
-      if (error instanceof ProblemError) {
-        throw error;
-      }
-      throw error;
-    }
+    return executeTransferInTransaction(
+      tx,
+      fromUser,
+      toUser,
+      amount,
+      transactionId,
+    );
   }
 }
 

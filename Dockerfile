@@ -12,7 +12,6 @@ FROM node:20
 WORKDIR /app
 
 COPY package*.json ./
-# instalo ts aunque no es optimo para produccion por falta de tiempo para solucionar error tipado
 RUN npm install --omit=dev && npm install ts-node --save-prod
 
 COPY --from=builder /app/dist ./dist
